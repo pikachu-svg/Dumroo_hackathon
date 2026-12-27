@@ -1,0 +1,5 @@
+# This project uses ONLY the Python 3.11+ standard library (zero required installs):
+#   sqlite3, csv, hmac, hashlib, secrets, http.server, json, re, unittest
+#
+# Optional (only if you prefer running the test suite with pytest instead of unittest):
+# pytest>=8.0.0
