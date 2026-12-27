@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini Clinical Data Platform — Interactive Privacy Explorer</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111a2e;
+    --panel-2: #0d1526;
+    --border: #23324d;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #0284c7;
+    --green: #34d399;
+    --green-bg: #0b2922;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --red-bg: #2c1219;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  .banner {
+    background: #0f2942;
+    border-bottom: 1px solid #0284c7;
+    color: #bae6fd;
+    font-size: 12.5px;
+    text-align: center;
+    padding: 7px 14px;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 26px 20px 60px; }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .kicker {
+    font-size: 11.5px;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+  h1 { margin: 0 0 6px; font-size: clamp(26px, 3.6vw, 38px); color: #fff; line-height: 1.1; }
+  .subtitle { margin: 0; color: var(--muted); max-width: 680px; font-size: 14.5px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 13px; border-radius: 8px;
+    font-size: 13px; font-weight: 600; text-decoration: none;
+    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    cursor: pointer; transition: 0.15s ease;
+  }
+  .btn:hover { border-color: var(--accent); color: #fff; }
+  .btn-primary { background: var(--accent-2); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #0369a1; }
+  .btn-danger { background: var(--red-bg); border-color: #b91c1c; color: #fecaca; }
+  .btn-danger:hover { border-color: var(--red); }
+  .btn-green { background: var(--green-bg); border-color: #059669; color: #a7f3d0; }
+  .btn-sm { padding: 6px 10px; font-size: 12px; }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px;
+    margin-bottom: 22px;
+  }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi.green { border-top-color: var(--green); }
+  .kpi-val { font-size: 26px; font-weight: 800; color: #fff; }
+  .kpi-lbl { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; margin-top: 2px; }
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 20px;
+    padding-bottom: 10px;
+  }
+  .tab {
+    background: transparent; color: var(--muted);
+    border: 1px solid transparent; border-radius: 8px;
+    padding: 8px 14px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+  }
+  .tab:hover { color: #fff; background: var(--panel); }
+  .tab.active { color: #fff; background: #0f2942; border-color: var(--accent); }
+  .view { display: none; }
+  .view.active { display: block; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 17px; color: #fff; }
+  .card h3 { margin: 0 0 8px; font-size: 14.5px; color: var(--accent); }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .flow {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .node {
+    background: var(--panel-2);
+    border: 1px solid #0284c7;
+    border-radius: 10px;
+    padding: 12px;
+    text-align: center;
+  }
+  .node b { display: block; color: #fff; font-size: 13px; margin-bottom: 4px; }
+  .node span { font-size: 11.5px; color: var(--muted); }
+  .funnel-row {
+    display: flex; align-items: center; gap: 12px; margin-bottom: 10px;
+  }
+  .funnel-lbl { width: 250px; font-size: 13px; color: var(--text); flex-shrink: 0; }
+  .funnel-bar-bg { flex: 1; background: var(--panel-2); border-radius: 6px; height: 26px; overflow: hidden; border: 1px solid var(--border); }
+  .funnel-bar { height: 100%; display: flex; align-items: center; padding-left: 10px; font-size: 12px; font-weight: 700; color: #04101d; min-width: 44px; }
+  .term {
+    background: #060a14;
+    border: 1px solid #334155;
+    border-radius: 9px;
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    color: #cbd5e1;
+  }
+  .ok { color: var(--green); font-weight: 700; }
+  .bad { color: var(--red); font-weight: 700; }
+  .warn { color: var(--amber); font-weight: 700; }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 5px;
+    font-size: 11px; font-weight: 700; font-family: var(--mono);
+  }
+  .b-ok { background: var(--green-bg); color: var(--green); border: 1px solid #059669; }
+  .b-warn { background: #2c2008; color: var(--amber); border: 1px solid #b45309; }
+  .b-bad { background: var(--red-bg); color: var(--red); border: 1px solid #b91c1c; }
+  .b-info { background: #0f2942; color: #7dd3fc; border: 1px solid #0284c7; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+  th { text-align: left; padding: 9px 10px; background: var(--panel-2); color: var(--accent); border-bottom: 1px solid var(--border); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.4px; }
+  td { padding: 8px 10px; border-bottom: 1px solid #1a253d; vertical-align: top; }
+  tr:hover td { background: rgba(56, 189, 248, 0.04); }
+  code { font-family: var(--mono); font-size: 12px; color: #7dd3fc; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+  select, input[type="text"] {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 10px; font-size: 12.8px;
+  }
+  .toggle-wrap {
+    display: inline-flex; align-items: center; gap: 10px;
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 9px; padding: 8px 12px; font-size: 13px; font-weight: 600;
+  }
+  .atoms { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .atom {
+    background: #0f2942; border: 1px solid #0284c7; color: #e0f2fe;
+    border-radius: 6px; padding: 4px 8px; font-family: var(--mono); font-size: 12px;
+  }
+  .atom.unsafe { background: var(--red-bg); border-color: var(--red); color: #fecaca; }
+  footer {
+    margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--border);
+    font-size: 12px; color: var(--muted); text-align: center;
+  }
+  @media (max-width: 680px) {
+    .funnel-lbl { width: 150px; font-size: 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="banner">
+  <strong>Privacy Notice:</strong> Static aggregate explorer only &mdash; <strong>zero</strong> patient records, raw CSVs, databases, or API keys are hosted here. All interactive ledger checks run locally in your browser using JavaScript <code>BigInt</code> bitmasks.
+</div>
+
+<div class="wrap">
+  <header>
+    <div>
+      <div class="kicker">Dumroo Hackathon 2026 &nbsp;&bull;&nbsp; Problem 3: Healthcare</div>
+      <h1>Mini Clinical Data Platform</h1>
+      <p class="subtitle">Zero-dependency Python pipeline converting 1.89M raw clinical rows into a pseudonymized, Gregorian-cycle date-shifted SQLite store with a live bitmask differencing guard.</p>
+    </div>
+    <div class="actions">
+      <a class="btn btn-primary" href="https://github.com/pikachu-svg/Dumroo_hackathon" target="_blank" rel="noopener">GitHub Repo</a>
+      <a class="btn" href="one_pager.pdf" target="_blank" rel="noopener">One-Pager PDF</a>
+      <a class="btn" href="https://github.com/pikachu-svg/Dumroo_hackathon/raw/main/demo/demo.mp4" target="_blank" rel="noopener">Demo Video (MP4)</a>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi"><div class="kpi-val">66</div><div class="kpi-lbl">Exact Answer (Patients)</div></div>
+    <div class="kpi green"><div class="kpi-val">1,891,032</div><div class="kpi-lbl">Rows Audited</div></div>
+    <div class="kpi green"><div class="kpi-val">0</div><div class="kpi-lbl">PII / UUID Leaks (16.9M cells)</div></div>
+    <div class="kpi"><div class="kpi-val">15 / 15</div><div class="kpi-lbl">Tests Passing (0.06s)</div></div>
+    <div class="kpi green"><div class="kpi-val">0 deps</div><div class="kpi-lbl">Python Stdlib Only</div></div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview">Overview &amp; Cohort Funnel</button>
+    <button class="tab" data-tab="ledger">Live Bitmask Ledger Lab</button>
+    <button class="tab" data-tab="rules">Rule Impact Explorer</button>
+    <button class="tab" data-tab="redteam">Red-Team &amp; Audit Proof</button>
+    <button class="tab" data-tab="catalogue">Rounded Catalogues &amp; AI Log</button>
+  </nav>
+
+  <!-- TAB 1: OVERVIEW -->
+  <section id="tab-overview" class="view active">
+    <div class="card">
+      <h3>Target Research Question</h3>
+      <p style="margin:0;font-size:15.5px;color:#fff;font-weight:600;">
+        &ldquo;How many patients aged 18 or over when they started metformin, with type 2 diabetes (SNOMED <code>44054006</code>), had at least one HbA1c (LOINC <code>4548-4</code>) above 5.7% on a strictly later calendar day than their first metformin start date?&rdquo;
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Verified Cohort Funnel (Coherent Data Set)</h2>
+      <div class="funnel-row">
+        <div class="funnel-lbl">All patients in <code>patients.csv</code></div>
+        <div class="funnel-bar-bg"><div class="funnel-bar" style="width:100%;background:#38bdf8;">3,539</div></div>
+      </div>
+      <div class="funnel-row">
+        <div class="funnel-lbl">Type 2 diabetes (SNOMED <code>44054006</code>)</div>
+        <div class="funnel-bar-bg"><div class="funnel-bar" style="width:18%;background:#60a5fa;">382</div></div>
+      </div>
+      <div class="funnel-row">
+        <div class="funnel-lbl">+ Metformin, age &ge;18 at first start</div>
+        <div class="funnel-bar-bg"><div class="funnel-bar" style="width:12%;background:#818cf8;">215</div></div>
+      </div>
+      <div class="funnel-row">
+        <div class="funnel-lbl">+ HbA1c &gt;5.7% (incl. same day)</div>
+        <div class="funnel-bar-bg"><div class="funnel-bar" style="width:7.2%;background:#fbbf24;">70</div></div>
+      </div>
+      <div class="funnel-row">
+        <div class="funnel-lbl"><strong>Final Answer (strictly later day)</strong></div>
+        <div class="funnel-bar-bg"><div class="funnel-bar" style="width:6.8%;background:#34d399;">66</div></div>
+      </div>
+      <p style="font-size:12.5px;color:var(--muted);margin:8px 0 0;">
+        <strong>4 patients</strong> had HbA1c &gt;5.7% only on the <em>same</em> calendar day as their first metformin dose and were correctly excluded. Result independently confirmed by <code>src/verify.py</code> (double programming) and invariant across consistent per-patient <code>&plusmn;1,461</code>-day date shifting.
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>End-to-End Zero-Dependency Architecture</h2>
+      <div class="flow">
+        <div class="node"><b>1. 4 Raw CSVs</b><span>patients, conditions,<br>medications, observations</span></div>
+        <div class="node"><b>2. Normalize &amp; Screen</b><span>dates, drugs, units,<br>dupes, FK &amp; PII notes</span></div>
+        <div class="node"><b>3. Privacy Engine</b><span>drop 15 PII cols,<br>HMAC + 1,461d shift</span></div>
+        <div class="node"><b>4. Leak Gate &amp; Swap</b><span>scan 16.9M cells,<br>atomic os.replace()</span></div>
+        <div class="node"><b>5. Safe Query API</b><span>k&ge;10 + bitmask<br>CellPartitionLedger</span></div>
+      </div>
+      <div class="term" style="margin-top:14px;">$ git clone https://github.com/pikachu-svg/Dumroo_hackathon.git
+$ cd Dumroo_hackathon
+$ ./run.sh /path/to/coherent-clinical-data-csv   <span class="ok"># zero pip installs required</span></div>
+    </div>
+  </section>
+
+  <!-- TAB 2: LIVE BITMASK LEDGER LAB -->
+  <section id="tab-ledger" class="view">
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+        <div>
+          <h2 style="margin:0;">Interactive Bitmask <code>CellPartitionLedger</code> Simulator</h2>
+          <span style="font-size:12.5px;color:var(--muted);">Runs the exact same disjoint Boolean atom algorithm from <code>src/query_api.py</code> live in your browser (using JS <code>BigInt</code>).</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <label class="toggle-wrap">
+            <input type="checkbox" id="ledgerToggle" checked>
+            Bitmask Ledger: <span id="ledgerState" class="ok">ON</span>
+          </label>
+          <button class="btn btn-sm" id="btnResetLab">Reset Lab</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div style="background:var(--panel-2);border:1px solid var(--border);border-radius:10px;padding:14px;">
+          <h3>Scenario A: Real-Dataset Differencing (N = 3,539, k = 10)</h3>
+          <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px;">
+            Both queries individually return &ge;10 patients. Watch what happens with Ledger <strong>OFF</strong> vs <strong>ON</strong>!
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <button class="btn btn-primary btn-sm" onclick="runReal('q57')">Q1: HbA1c &gt; 5.7%</button>
+            <button class="btn btn-danger btn-sm" onclick="runReal('q58')">Q2: HbA1c &gt; 5.8%</button>
+            <button class="btn btn-sm" onclick="runReal('q56')">Q0: HbA1c &gt; 5.6%</button>
+            <button class="btn btn-sm" onclick="runReal('sql')">Raw SQL Attack</button>
+            <button class="btn btn-sm" onclick="runReal('pat')">GET /patients</button>
+          </div>
+          <div style="font-size:12px;color:var(--muted);">Current disjoint partition atoms:</div>
+          <div id="realAtoms" class="atoms"><span class="atom">3539</span></div>
+        </div>
+
+        <div style="background:var(--panel-2);border:1px solid var(--border);border-radius:10px;padding:14px;">
+          <h3>Scenario B: 4-Query Inclusion-Exclusion (N = 50, k = 10)</h3>
+          <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px;">
+            <code>A = [0..29]</code> (30), <code>X = [0..14]</code> (15), <code>Y = [12..26]</code> (15). Overlap <code>|A&cap;X&cap;Y| = 3 &lt; 10</code>!
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <button class="btn btn-primary btn-sm" onclick="runIE('A')">1. Query A (30)</button>
+            <button class="btn btn-primary btn-sm" onclick="runIE('X')">2. Query X (15)</button>
+            <button class="btn btn-danger btn-sm" onclick="runIE('Y')">3. Query Y (15 &rarr; exposes 3!)</button>
+            <button class="btn btn-sm" onclick="runIE('COMP')">Complement (45/50)</button>
+          </div>
+          <div style="font-size:12px;color:var(--muted);">Current <code>BigInt</code> partition atoms:</div>
+          <div id="ieAtoms" class="atoms"><span class="atom">50</span></div>
+        </div>
+      </div>
+
+      <div style="margin-top:14px;">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Live API / Ledger Response Log:</div>
+        <div id="labLog" class="term">Click any query button above to test k-anonymity suppression and live cell-partition blocking.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: RULE IMPACT EXPLORER -->
+  <section id="tab-rules" class="view">
+    <div class="grid-2" style="margin-bottom:14px;">
+      <div class="card" style="border-left:3px solid var(--green);margin-bottom:0;">
+        <h3>Real-Data Catch #1: Total Protein <code>2885-2</code></h3>
+        <p style="margin:0;font-size:13px;">Single-unit anomaly: <code>12,773</code> rows labeled <code>g/dL</code> have values <code>&gt; 15.0</code> (median <code>68.6</code>) &mdash; physically in <code>g/L</code>. Repaired via <code>&times; 0.1 &rarr; 6.86 g/dL</code> (1,811 normal rows untouched).</p>
+      </div>
+      <div class="card" style="border-left:3px solid var(--amber);margin-bottom:0;">
+        <h3>Real-Data Catch #2: Globulin <code>10834-0</code></h3>
+        <p style="margin:0;font-size:13px;">Naive textbook rule multiplies <code>g/dL &rarr; g/L</code> by 10. Real values labeled <code>g/L</code> are <code>2.0&ndash;3.5</code> (median <code>2.7</code>), already in <code>g/dL</code>! Relabeled <strong>without &times;10 scaling</strong>.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>All Normalization &amp; Privacy Rules (<code>1,891,032</code> Rows)</h2>
+      <div class="filters">
+        <select id="ruleFile">
+          <option value="ALL">All Files</option>
+          <option value="patients.csv">patients.csv</option>
+          <option value="conditions.csv">conditions.csv</option>
+          <option value="medications.csv">medications.csv</option>
+          <option value="observations.csv">observations.csv</option>
+        </select>
+        <select id="ruleAction">
+          <option value="ALL">All Actions</option>
+          <option value="REMOVED_DUPLICATE">REMOVED_DUPLICATE</option>
+          <option value="REPAIRED">REPAIRED</option>
+          <option value="FLAGGED">FLAGGED</option>
+          <option value="TRANSFORMED">TRANSFORMED</option>
+        </select>
+        <input id="ruleSearch" type="text" placeholder="Search rule ID or rationale...">
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Rule ID</th><th>File</th><th>Action</th><th>Rows</th><th>Rationale</th></tr></thead>
+          <tbody id="rulesBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: RED-TEAM & AUDIT PROOF -->
+  <section id="tab-redteam" class="view">
+    <div class="grid-2">
+      <div class="card">
+        <h3><code>pii_leak_scan</code> &mdash; PASS</h3>
+        <div class="term">{
+  "passed": <span class="ok">true</span>,
+  "text_cells_scanned": <span class="ok">16,907,815</span>,
+  "forbidden_columns_present": [],
+  "original_id_leaks": <span class="ok">0</span>,
+  "original_name_or_address_leaks": <span class="ok">0</span>,
+  "uuid_pattern_hits_in_db": <span class="ok">0</span>,
+  "ssn_pattern_hits_in_db": <span class="ok">0</span>,
+  "api_uuid_hits": <span class="ok">0</span>,
+  "api_ssn_hits": <span class="ok">0</span>
+}</div>
+      </div>
+      <div class="card">
+        <h3><code>date_shift_invariance</code> &mdash; PASS</h3>
+        <div class="term">{
+  "passed": <span class="ok">true</span>,
+  "shift_rule": "non-zero multiples of 1,461 days",
+  "unshifted_research_count": <span class="ok">66</span>,
+  "shifted_research_count": <span class="ok">66</span>,
+  "patients_with_dates_moved": <span class="ok">3539 / 3539</span>,
+  "cross_table_relative_delta_mismatches": <span class="ok">0</span>
+}</div>
+        <p style="font-size:12px;color:var(--muted);margin:8px 0 0;">Why 1,461 days (4 Gregorian years)? Arbitrary &plusmn;180-day shifts flip leap-day birthdays (<code>2000-02-29</code>) across age 17&harr;18.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><code>demo/red_team.py</code> &mdash; 12 Injected Bad Inputs (All Caught)</h2>
+      <table>
+        <thead><tr><th>Injected Bad Input</th><th>Rule Triggered</th><th>Caught</th></tr></thead>
+        <tbody>
+          <tr><td>Patient with impossible <code>BIRTHDATE = 1990-02-30</code></td><td><code>PAT_INVALID_BIRTHDATE</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Patient with <code>DEATHDATE (1985) &lt; BIRTHDATE (1990)</code></td><td><code>PAT_DEATH_BEFORE_BIRTH</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Condition referencing unknown patient UUID</td><td><code>COND_ORPHAN_PATIENT</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Real patient <strong>SSN planted inside SNOMED CODE</strong></td><td><code>COND_IDENTIFIER_IN_CODE</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Medication dated <code>1900-01-01</code> (before birth)</td><td><code>MED_BEFORE_BIRTH</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>HbA1c reported in wrong units (<code>mmol/mol</code> &amp; <code>mg/dL</code>)</td><td><code>OBS_UNIT_MISMATCH</code></td><td><span class="badge b-ok">caught=2</span></td></tr>
+          <tr><td>Physiologically impossible HbA1c (<code>48.0%</code>)</td><td><code>OBS_HBA1C_OUT_OF_RANGE</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Impossible observation date (<code>2020-02-30</code>)</td><td><code>OBS_INVALID_DATE</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Non-numeric value (<code>"N/A"</code>) on numeric lab</td><td><code>OBS_NON_NUMERIC_VALUE</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Real <strong>patient name + SSN planted in clinical note</strong></td><td><code>OBS_TEXT_PII_REDACTED</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+          <tr><td>Corrupted 5-column CSV line</td><td><code>OBS_MALFORMED_ROW</code></td><td><span class="badge b-ok">caught=1</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- TAB 5: CATALOGUES & AI LOG -->
+  <section id="tab-catalogue" class="view">
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;">Rounded Catalogues (Floored to Multiples of 10)</h2>
+          <span style="font-size:12.5px;color:var(--muted);">Real top-12 counts from <code>/api/v1/counts/{grouping}</code> &mdash; cells &lt;10 hidden.</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm btn-primary" onclick="renderCat('diagnoses')">Diagnoses</button>
+          <button class="btn btn-sm" onclick="renderCat('drugs')">Generic Drugs</button>
+          <button class="btn btn-sm" onclick="renderCat('labs')">Lab Tests</button>
+        </div>
+      </div>
+      <div id="catBody"></div>
+    </div>
+
+    <div class="card">
+      <h2>Honest AI Collaboration Log</h2>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Phase</th><th>What AI Got Wrong / Missed</th><th>What We Changed / Verified</th></tr></thead>
+          <tbody>
+            <tr><td>Stack &amp; Sandbox</td><td>Suggested <code>duckdb</code> + <code>fastapi</code> before checking Python 3.14.3; tried reading <code>~/Downloads/</code> in sandbox.</td><td>Switched to pure Python stdlib (<code>sqlite3</code> + <code>http.server</code>) for zero-install reliability; moved CSVs into <code>.gitignore</code>d workspace folder.</td></tr>
+            <tr><td>Unit Normalization</td><td>Naive textbook rule multiplies Globulin <code>10834-0</code> by 10; profiler initially skipped single-unit <code>2885-2</code>.</td><td>Rejected &times;10 on Globulin (values 2.0&ndash;3.5 already <code>g/dL</code>); added &times;0.1 repair for Total Protein <code>2885-2</code> (12,773 rows).</td></tr>
+            <tr><td>RxNorm Drug Parser</td><td>Split on <code>"/"</code> instead of <code>" / "</code>, turning <code>4000 UNT/ML</code> into <code>'epoetin alfa / ml'</code>.</td><td>Fixed whitespace-delimited splitter and audited all 164 real drugs (stripped <code>NDA</code> prefixes, day-packs, and <code>hydrocholoride</code> typo).</td></tr>
+            <tr><td>Date Shifting Math</td><td>Arbitrary &plusmn;180-day shift flipped leap-day age (<code>2000-02-29</code>: 17&rarr;18, count 12&rarr;13).</td><td>Switched to non-zero multiples of <strong>1,461 days</strong> (4 Gregorian years) guaranteeing exact age &amp; interval invariance.</td></tr>
+            <tr><td>PII Text Screening</td><td>Single-token match false-positived on SNOMED <code>22325002</code> (<code>Abnormal gait</code>, 382 rows).</td><td>Split out <code>has_identifier_in_label()</code> for structured SNOMED/RxNorm labels; 0 false positives verified.</td></tr>
+            <tr><td>Multi-Query Defense</td><td>v1 only explained differencing in prose &amp; skipped waveform/rare-text redaction.</td><td>Built live bitmask <code>CellPartitionLedger</code>, suppressed 2,144 ECG waveforms &amp; 89 rare notes, added <code>verify.py</code> &amp; <code>demo/red_team.py</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Mini Clinical Data Platform &nbsp;&bull;&nbsp; Dumroo Hackathon 2026 &nbsp;&bull;&nbsp; Zero patient data committed &nbsp;&bull;&nbsp; Data source: Coherent Data Set (MITRE, CC BY 4.0)
+  </footer>
+</div>
+
+<script>
+const RULES = [
+  ["OBS_EXACT_DUPLICATE", "observations.csv", "REMOVED_DUPLICATE", 1249, "Exact duplicate observation rows quarantined (zero silent drops)."],
+  ["OBS_UNIT_MISLABELLED_2885-2", "observations.csv", "REPAIRED", 12773, "Total Protein >15.0 labeled g/dL (med 68.6) is physically g/L; rescaled x0.1 to g/dL."],
+  ["OBS_UNIT_NORM_10834-0", "observations.csv", "TRANSFORMED", 12773, "Globulin labeled g/L has values 2.0-3.5 (already g/dL); relabeled without x10 scaling."],
+  ["OBS_UNIT_NORM_33914-3", "observations.csv", "TRANSFORMED", 14640, "Standardized eGFR label mL/min -> mL/min/{1.73_m2} (same scale 1-161)."],
+  ["OBS_UNIT_NORM_1742-6", "observations.csv", "TRANSFORMED", 10, "Equivalent ALT label [iU]/L -> U/L (1:1)."],
+  ["OBS_UNIT_NORM_1920-8", "observations.csv", "TRANSFORMED", 10, "Equivalent AST label [iU]/L -> U/L (1:1)."],
+  ["OBS_UNIT_NORM_6768-6", "observations.csv", "TRANSFORMED", 10, "Equivalent ALP label [iU]/L -> U/L (1:1)."],
+  ["OBS_TEXT_TOO_LONG_SUPPRESSED", "observations.csv", "TRANSFORMED", 2144, "Redacted free-text values >200 chars (all ECG waveforms 29303009)."],
+  ["OBS_TEXT_SUPPRESSED_RARE", "observations.csv", "TRANSFORMED", 89, "Redacted free-text observation values shared by <10 distinct patients."],
+  ["OBS_AFTER_DEATH_FLAGGED", "observations.csv", "FLAGGED", 2081, "Observations dated after DEATHDATE retained with after_death_flag=1 & logged."],
+  ["OBS_TIMESTAMP_TRUNCATED", "observations.csv", "TRANSFORMED", 1479160, "Truncated ISO timestamp to YYYY-MM-DD as written (no timezone shift)."],
+  ["OBS_BLANK_UNIT_TEXT", "observations.csv", "TRANSFORMED", 51831, "Preserved blank UNITS as NULL on non-numeric/unitless observations."],
+  ["MED_STOP_BEFORE_START_FLAGGED", "medications.csv", "FLAGGED", 70, "Inverted STOP < START acute CV orders; nullified STOP, retained valid START."],
+  ["MED_AFTER_DEATH_FLAGGED", "medications.csv", "FLAGGED", 141, "+1d UTC-boundary medications retained with after_death_flag=1 & logged."],
+  ["MED_GENERIC_NAME_NORMALIZED", "medications.csv", "TRANSFORMED", 371210, "Lowercase generic drug names (strips strengths, forms, salts, brands, NDA, day-packs)."],
+  ["MED_TIMESTAMP_TRUNCATED", "medications.csv", "TRANSFORMED", 371210, "Truncated ISO timestamp to YYYY-MM-DD as written (no timezone shift)."],
+  ["MED_ONGOING_BLANK_STOP", "medications.csv", "TRANSFORMED", 11819, "Preserved blank STOP as NULL with is_ongoing=1."],
+  ["COND_ONGOING_BLANK_STOP", "conditions.csv", "TRANSFORMED", 22007, "Preserved blank STOP as NULL with is_ongoing=1."],
+  ["PAT_SHARED_SSN_FLAGGED", "patients.csv", "FLAGGED", 14, "7 pairs of distinct patients sharing an SSN kept separate (SSN never stored)."],
+  ["PAT_PII_SCRUBBED", "patients.csv", "TRANSFORMED", 3539, "Dropped 15 PII columns; HMAC-SHA256 pseudonyms for Id, ENCOUNTER, PAYER."],
+  ["PAT_DATE_SHIFTED", "patients.csv", "TRANSFORMED", 3539, "Consistent per-patient +/-1,461-day Gregorian cycle shift across all 4 tables."]
+];
+
+const CATALOGUES = {
+  diagnoses: [
+    ["444814009", "Viral sinusitis (disorder)", 2360],
+    ["162864005", "Body mass index 30+ - obesity (finding)", 1860],
+    ["195662009", "Acute viral pharyngitis (disorder)", 1640],
+    ["15777000", "Prediabetes", 1510],
+    ["271737000", "Anemia (disorder)", 1490],
+    ["10509002", "Acute bronchitis (disorder)", 1390],
+    ["59621000", "Hypertension", 1120],
+    ["40055000", "Chronic sinusitis (disorder)", 1070],
+    ["19169002", "Miscarriage in first trimester", 850],
+    ["55822004", "Hyperlipidemia", 830],
+    ["230690007", "Stroke", 760],
+    ["64859006", "Osteoporosis (disorder)", 570]
+  ],
+  drugs: [
+    ["acetaminophen", "acetaminophen", 1670],
+    ["simvastatin", "simvastatin", 1120],
+    ["naproxen", "naproxen", 1100],
+    ["amlodipine", "amlodipine", 920],
+    ["lisinopril", "lisinopril", 830],
+    ["amoxicillin / clavulanate", "amoxicillin / clavulanate", 750],
+    ["clopidogrel", "clopidogrel", 710],
+    ["ibuprofen", "ibuprofen", 700],
+    ["nitroglycerin", "nitroglycerin", 580],
+    ["hydrochlorothiazide", "hydrochlorothiazide", 570],
+    ["digoxin", "digoxin", 450],
+    ["warfarin", "warfarin", 450]
+  ],
+  labs: [
+    ["72514-3", "Pain severity - 0-10 verbal numeric rating", 3430],
+    ["21000-5", "Erythrocyte distribution width", 3420],
+    ["29463-7", "Body Weight", 3420],
+    ["32207-3", "Platelet distribution width", 3420],
+    ["32623-1", "Platelet mean volume", 3420],
+    ["6690-2", "Leukocytes [#/volume] in Blood", 3420],
+    ["718-7", "Hemoglobin", 3420],
+    ["72166-2", "Tobacco smoking status NHIS", 3420],
+    ["777-3", "Platelets [#/volume] in Blood", 3420],
+    ["785-6", "MCH [Entitic mass]", 3420],
+    ["786-4", "MCHC [Mass/volume]", 3420],
+    ["787-2", "MCV [Entitic volume]", 3420]
+  ]
+};
+
+// Tabs
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+// Rules table
+function renderRules() {
+  const f = document.getElementById('ruleFile').value;
+  const a = document.getElementById('ruleAction').value;
+  const q = document.getElementById('ruleSearch').value.toLowerCase();
+  const body = document.getElementById('rulesBody');
+  const rows = RULES.filter(r =>
+    (f === 'ALL' || r[1] === f) &&
+    (a === 'ALL' || r[2] === a) &&
+    (!q || (r[0] + ' ' + r[4]).toLowerCase().includes(q))
+  );
+  body.innerHTML = rows.map(r => {
+    const cls = r[2] === 'REMOVED_DUPLICATE' ? 'b-warn' : r[2] === 'REPAIRED' ? 'b-ok' : r[2] === 'FLAGGED' ? 'b-bad' : 'b-info';
+    return `<tr><td><code>${r[0]}</code></td><td>${r[1]}</td><td><span class="badge ${cls}">${r[2]}</span></td><td><strong>${r[3].toLocaleString()}</strong></td><td>${r[4]}</td></tr>`;
+  }).join('');
+}
+['ruleFile', 'ruleAction', 'ruleSearch'].forEach(id => document.getElementById(id).addEventListener('input', renderRules));
+renderRules();
+
+// Catalogues
+function renderCat(kind) {
+  const items = CATALOGUES[kind];
+  const max = Math.max(...items.map(i => i[2]));
+  document.getElementById('catBody').innerHTML = items.map(i => {
+    const pct = Math.round((i[2] / max) * 100);
+    return `<div class="funnel-row" style="margin-bottom:7px;">
+      <div class="funnel-lbl" style="width:290px;"><code>${i[0]}</code> &middot; ${i[1]}</div>
+      <div class="funnel-bar-bg"><div class="funnel-bar" style="width:${pct}%;background:#38bdf8;">&ge; ${i[2].toLocaleString()}</div></div>
+    </div>`;
+  }).join('');
+}
+renderCat('diagnoses');
+
+// Live BigInt Bitmask CellPartitionLedger Simulator
+function popcount(x) {
+  let c = 0;
+  while (x > 0n) { x &= (x - 1n); c++; }
+  return c;
+}
+function rangeMask(start, endInclusive) {
+  let m = 0n;
+  for (let i = start; i <= endInclusive; i++) m |= (1n << BigInt(i));
+  return m;
+}
+const K = 10;
+let realPartition = [3539];
+let realState = { q56: false, q57: false, q58: false };
+let iePartition = [rangeMask(0, 49)];
+let ieSeen = new Set();
+
+function logLine(html) {
+  const el = document.getElementById('labLog');
+  el.innerHTML = html;
+}
+function renderRealAtoms(badSizes) {
+  const el = document.getElementById('realAtoms');
+  el.innerHTML = realPartition.map(s => `<span class="atom">${s}</span>`).join('') +
+    (badSizes ? badSizes.map(s => `<span class="atom unsafe">BLOCKED sub-cell: ${s} &lt; 10</span>`).join('') : '');
+}
+function renderIEAtoms(badSizes) {
+  const el = document.getElementById('ieAtoms');
+  el.innerHTML = iePartition.map(c => `<span class="atom">${popcount(c)}</span>`).join('') +
+    (badSizes ? badSizes.map(s => `<span class="atom unsafe">BLOCKED sub-cell: ${s} &lt; 10</span>`).join('') : '');
+}
+
+document.getElementById('ledgerToggle').addEventListener('change', (e) => {
+  const st = document.getElementById('ledgerState');
+  st.textContent = e.target.checked ? 'ON' : 'OFF';
+  st.className = e.target.checked ? 'ok' : 'bad';
+});
+
+document.getElementById('btnResetLab').addEventListener('click', () => {
+  realPartition = [3539];
+  realState = { q56: false, q57: false, q58: false };
+  iePartition = [rangeMask(0, 49)];
+  ieSeen = new Set();
+  renderRealAtoms();
+  renderIEAtoms();
+  logLine('Lab reset. Both partition ledgers restored to their single root universe atom.');
+});
+
+function runReal(kind) {
+  const ledgerOn = document.getElementById('ledgerToggle').checked;
+  if (kind === 'sql') {
+    logLine(`<span class="bad">HTTP 400 BAD REQUEST</span>\n{"error": "Forbidden parameters rejected (aggregate counts only): ['sql']"}`);
+    return;
+  }
+  if (kind === 'pat') {
+    logLine(`<span class="bad">HTTP 403 FORBIDDEN</span>\n{"error": "Individual patient records are never exposed by this API."}`);
+    return;
+  }
+  const counts = { q56: 68, q57: 66, q58: 65 };
+  const label = { q56: 'HbA1c > 5.6%', q57: 'HbA1c > 5.7%', q58: 'HbA1c > 5.8%' }[kind];
+  const cnt = counts[kind];
+
+  if (!ledgerOn) {
+    realState[kind] = true;
+    let warn = '';
+    if (realState.q57 && realState.q58) warn = `\n<span class="bad">DIFFERENCING LEAK: Q(5.7%) - Q(5.8%) = 66 - 65 = 1 PATIENT EXPOSED!</span>`;
+    else if (realState.q56 && realState.q57) warn = `\n<span class="warn">DIFFERENCING LEAK: Q(5.6%) - Q(5.7%) = 68 - 66 = 2 PATIENTS EXPOSED!</span>`;
+    else if (realState.q56 && realState.q58) warn = `\n<span class="warn">DIFFERENCING LEAK: Q(5.6%) - Q(5.8%) = 68 - 65 = 3 PATIENTS EXPOSED!</span>`;
+    logLine(`<span class="ok">HTTP 200 OK</span> (Ledger OFF — naive k>=10 only)\n{"suppressed": false, "patient_count": ${cnt}, "query": "${label}"}${warn}`);
+    return;
+  }
+
+  // Exact partition check using real nested thresholds (q58 subset q57 subset q56)
+  if (realState[kind]) {
+    logLine(`<span class="ok">HTTP 200 OK</span> (idempotent replay — same bitmask allowed)\n{"suppressed": false, "patient_count": ${cnt}, "query": "${label}"}`);
+    return;
+  }
+  const active = ['q56','q57','q58'].filter(k => realState[k] || k === kind).map(k => counts[k]).sort((a,b) => a - b);
+  const candidate = [];
+  let prev = 0;
+  for (const v of active) { candidate.push(v - prev); prev = v; }
+  candidate.push(3539 - prev);
+  const bad = candidate.filter(s => s > 0 && s < K);
+  if (bad.length > 0) {
+    renderRealAtoms(bad);
+    logLine(`<span class="bad">HTTP 403 FORBIDDEN — BLOCKED BY CellPartitionLedger!</span>\n{"suppressed": true, "patient_count": null, "threshold": 10,\n "reason": "Query refused to protect patient privacy (minimum releasable cohort or cell size is 10)."}\n<span class="ok">Prevented split sizes: [${bad.join(', ')}] &lt; 10.</span>`);
+    return;
+  }
+  realState[kind] = true;
+  realPartition = candidate;
+  renderRealAtoms();
+  logLine(`<span class="ok">HTTP 200 OK</span> (committed to CellPartitionLedger)\n{"suppressed": false, "patient_count": ${cnt}, "query": "${label}"}\nPartition atoms: [${realPartition.join(', ')}] (every atom &ge; 10)`);
+}
+
+function runIE(kind) {
+  const ledgerOn = document.getElementById('ledgerToggle').checked;
+  const masks = {
+    A: rangeMask(0, 29),
+    X: rangeMask(0, 14),
+    Y: rangeMask(12, 26),
+    COMP: rangeMask(0, 44)
+  };
+  const labels = {
+    A: 'A = [0..29] (30 patients)',
+    X: 'X = [0..14] (15 patients)',
+    Y: 'Y = [12..26] (15 patients; |A∩X∩Y| = 3)',
+    COMP: 'Complement attack = [0..44] (45/50 leaves 5 outside)'
+  };
+  const g = masks[kind];
+  const cnt = popcount(g);
+  if (!ledgerOn) {
+    logLine(`<span class="ok">HTTP 200 OK</span> (Ledger OFF — naive k>=10 only)\n{"patient_count": ${cnt}, "query": "${labels[kind]}"}\n<span class="bad">With Ledger OFF, multi-query sets can isolate 3 or 5 patients even though every query &ge; 10!</span>`);
+    return;
+  }
+  if (ieSeen.has(kind)) {
+    logLine(`<span class="ok">HTTP 200 OK</span> (idempotent replay)\n{"patient_count": ${cnt}, "query": "${labels[kind]}"}`);
+    return;
+  }
+  const next = [];
+  const bad = [];
+  for (const cell of iePartition) {
+    const inside = cell & g;
+    const outside = cell & ~g;
+    if (inside > 0n) {
+      const si = popcount(inside);
+      if (si < K) bad.push(si);
+      next.push(inside);
+    }
+    if (outside > 0n) {
+      const so = popcount(outside);
+      if (so < K) bad.push(so);
+      next.push(outside);
+    }
+  }
+  if (bad.length > 0) {
+    renderIEAtoms(bad);
+    logLine(`<span class="bad">HTTP 403 FORBIDDEN — BLOCKED BY BigInt CellPartitionLedger!</span>\nQuery: ${labels[kind]}\n<span class="ok">Refused because splitting an existing atom creates sub-cell(s) [${bad.join(', ')}] &lt; 10!</span>`);
+    return;
+  }
+  ieSeen.add(kind);
+  iePartition = next;
+  renderIEAtoms();
+  logLine(`<span class="ok">HTTP 200 OK</span> (committed to BigInt CellPartitionLedger)\n{"patient_count": ${cnt}, "query": "${labels[kind]}"}\nPartition atoms: [${iePartition.map(popcount).join(', ')}]`);
+}
+</script>
+</body>
+</html>
