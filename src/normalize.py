@@ -7,8 +7,11 @@ summarizing rule impacts in `rule_impact`. Zero raw PII ever enters the database
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import os
 import re
+from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,8 +19,10 @@ from typing import Any
 from src.config import (
     EXPECTED_CANONICAL_UNIT,
     EXPECTED_COLUMNS,
+    MAX_TEXT_LENGTH,
     PATIENT_PII_DROP_COLUMNS,
     UNIT_NORMALIZATION_RULES,
+    VALUE_MISLABEL_RULES,
     PipelineConfig,
 )
 from src.ingest import (
@@ -27,7 +32,7 @@ from src.ingest import (
     iter_csv_rows,
     validate_data_dir,
 )
-from src.privacy import PrivacyEngine, resolve_hmac_key
+from src.privacy import IdentifierScreener, PrivacyEngine, resolve_hmac_key
 
 # Strict ISO calendar date prefix (matches YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS...)
 ISO_DATE_PREFIX_RE = re.compile(
@@ -160,13 +165,16 @@ def run_etl_pipeline(
     config: PipelineConfig,
     *,
     hmac_key: bytes | None = None,
+    audit_csv_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Execute full ingestion -> normalization -> privacy -> SQLite build.
+    """Execute full ingestion -> normalization -> privacy -> atomic SQLite build.
 
-    Returns a non-PII summary dictionary suitable for CLI output and reporting.
+    Builds into `<db_path>.tmp` and atomically replaces `<db_path>` on success so a
+    failed build never leaves a partial database behind.
     """
     data_dir = Path(config.data_dir)
-    db_path = Path(config.db_path)
+    final_db_path = Path(config.db_path)
+    tmp_db_path = final_db_path.with_suffix(final_db_path.suffix + ".tmp")
     validate_data_dir(data_dir)
 
     if hmac_key is None:
@@ -179,8 +187,9 @@ def run_etl_pipeline(
         enable_date_shift=config.enable_date_shift,
         max_shift_days=config.date_shift_max_days,
     )
+    screener = IdentifierScreener()
 
-    conn = init_database(db_path)
+    conn = init_database(tmp_db_path)
     audit = AuditTracker(conn)
 
     # Track valid patient raw IDs -> (birth_date_orig, death_date_orig) in memory only
@@ -189,50 +198,74 @@ def run_etl_pipeline(
 
     stats: dict[str, dict[str, int]] = {}
 
-    stats["patients.csv"] = _load_patients(data_dir / "patients.csv", conn, audit, privacy, valid_patients)
-    stats["conditions.csv"] = _load_conditions(data_dir / "conditions.csv", conn, audit, privacy, valid_patients)
-    stats["medications.csv"] = _load_medications(data_dir / "medications.csv", conn, audit, privacy, valid_patients)
-    stats["observations.csv"] = _load_observations(data_dir / "observations.csv", conn, audit, privacy, valid_patients)
+    try:
+        stats["patients.csv"] = _load_patients(
+            data_dir / "patients.csv", conn, audit, privacy, screener, valid_patients
+        )
+        stats["conditions.csv"] = _load_conditions(
+            data_dir / "conditions.csv", conn, audit, privacy, screener, valid_patients
+        )
+        stats["medications.csv"] = _load_medications(
+            data_dir / "medications.csv", conn, audit, privacy, screener, valid_patients
+        )
+        stats["observations.csv"] = _load_observations(
+            data_dir / "observations.csv", conn, audit, privacy, screener, valid_patients
+        )
 
-    # Drop in-memory lookup immediately once ETL finishes
-    valid_patients.clear()
+        # Post-load k-anonymity suppression of rare free-text observation values
+        _suppress_rare_observation_text(conn, audit, config.k_threshold)
 
-    audit.write_rule_impact()
+        # Drop in-memory lookup immediately once ETL finishes
+        valid_patients.clear()
 
-    metadata = {
-        "pipeline_version": config.pipeline_version,
-        "built_at_utc": datetime.now(timezone.utc).isoformat(),
-        "date_shifting_enabled": str(config.enable_date_shift).lower(),
-        "date_shift_max_days": str(config.date_shift_max_days),
-        "k_anonymity_threshold": str(config.k_threshold),
-        "hmac_key_source": key_source,
-        "pii_columns_dropped": ",".join(PATIENT_PII_DROP_COLUMNS),
-    }
-    conn.executemany(
-        "INSERT OR REPLACE INTO pipeline_metadata (key, value) VALUES (?, ?)",
-        list(metadata.items()),
-    )
+        audit.write_rule_impact()
 
-    create_indexes(conn)
-
-    quarantine_total = conn.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0]
-    rule_summary = [
-        {
-            "rule_id": r[0],
-            "source_file": r[1],
-            "action": r[2],
-            "affected_rows": r[3],
-            "description": r[4],
+        metadata = {
+            "pipeline_version": config.pipeline_version,
+            "built_at_utc": datetime.now(timezone.utc).isoformat(),
+            "date_shifting_enabled": str(config.enable_date_shift).lower(),
+            "date_shift_max_days": str(config.date_shift_max_days),
+            "k_anonymity_threshold": str(config.k_threshold),
+            "hmac_key_source": key_source,
+            "pii_columns_dropped": ",".join(PATIENT_PII_DROP_COLUMNS),
         }
-        for r in conn.execute(
-            "SELECT rule_id, source_file, action, affected_rows, description "
-            "FROM rule_impact ORDER BY source_file, rule_id"
-        ).fetchall()
-    ]
-    conn.close()
+        conn.executemany(
+            "INSERT OR REPLACE INTO pipeline_metadata (key, value) VALUES (?, ?)",
+            list(metadata.items()),
+        )
+
+        create_indexes(conn)
+
+        quarantine_total = conn.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0]
+        if audit_csv_path is not None:
+            _export_audit_log_csv(conn, audit_csv_path)
+
+        rule_summary = [
+            {
+                "rule_id": r[0],
+                "source_file": r[1],
+                "action": r[2],
+                "affected_rows": r[3],
+                "description": r[4],
+            }
+            for r in conn.execute(
+                "SELECT rule_id, source_file, action, affected_rows, description "
+                "FROM rule_impact ORDER BY source_file, rule_id"
+            ).fetchall()
+        ]
+        conn.close()
+
+        # Atomic swap: final db_path appears only after complete build
+        final_db_path.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp_db_path, final_db_path)
+    except Exception:
+        conn.close()
+        if tmp_db_path.exists():
+            tmp_db_path.unlink()
+        raise
 
     return {
-        "db_path": str(db_path),
+        "db_path": str(final_db_path),
         "date_shifting_enabled": config.enable_date_shift,
         "hmac_key_source": key_source,
         "files": stats,
@@ -241,16 +274,66 @@ def run_etl_pipeline(
     }
 
 
+def _suppress_rare_observation_text(conn, audit: AuditTracker, k_threshold: int) -> None:
+    """Redact free-text observation values shared by fewer than k distinct patients."""
+    rare_rows = conn.execute(
+        """
+        SELECT o.observation_row_id, o.code
+        FROM observations o
+        INNER JOIN (
+            SELECT code, value_text
+            FROM observations
+            WHERE obs_type = 'text' AND value_text IS NOT NULL
+            GROUP BY code, value_text
+            HAVING COUNT(DISTINCT patient_id) < ?
+        ) r
+          ON r.code = o.code AND r.value_text = o.value_text
+        """,
+        (k_threshold,),
+    ).fetchall()
+    if not rare_rows:
+        return
+    ids = [(row_id,) for row_id, _ in rare_rows]
+    conn.executemany(
+        "UPDATE observations SET value_text = NULL WHERE observation_row_id = ?",
+        ids,
+    )
+    audit.count_only(
+        source_file="observations.csv",
+        rule_id="OBS_TEXT_SUPPRESSED_RARE",
+        action="TRANSFORMED",
+        description=f"Redacted free-text observation values held by fewer than {k_threshold} patients",
+        amount=len(rare_rows),
+    )
+    conn.commit()
+
+
+def _export_audit_log_csv(conn, out_path: Path) -> None:
+    """Export zero-PII quarantine table to a human-readable CSV for judge review."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["quarantine_id", "source_file", "row_number", "rule_id", "action", "reason", "detail"])
+        for row in conn.execute(
+            "SELECT quarantine_id, source_file, row_number, rule_id, action, reason, detail "
+            "FROM quarantine ORDER BY source_file, row_number"
+        ):
+            writer.writerow(row)
+
+
 def _load_patients(
     path: Path,
     conn,
     audit: AuditTracker,
     privacy: PrivacyEngine,
+    screener: IdentifierScreener,
     valid_patients: dict[str, tuple[str, str | None]],
 ) -> dict[str, int]:
     total = loaded = rejected = dupes = 0
     seen_hashes: set[str] = set()
+    ssn_counts: Counter[str] = Counter()
     batch: list[tuple[Any, ...]] = []
+    ssn_by_loaded_row: list[tuple[int, str]] = []
 
     for row_num, row, idx, err in iter_csv_rows(path, EXPECTED_COLUMNS["patients.csv"]):
         total += 1
@@ -266,6 +349,19 @@ def _load_patients(
                 rule_description="Reject malformed or blank lines in patients.csv",
             )
             continue
+
+        # Register ALL patient rows (even later-rejected ones!) with IdentifierScreener
+        # so a rejected patient's name/SSN planted inside clinical notes is still caught.
+        screener.register_patient_row(
+            raw_id=row[idx["Id"]],
+            ssn=row[idx["SSN"]],
+            drivers=row[idx["DRIVERS"]],
+            passport=row[idx["PASSPORT"]],
+            first=row[idx["FIRST"]],
+            last=row[idx["LAST"]],
+            maiden=row[idx["MAIDEN"]],
+            address=row[idx["ADDRESS"]],
+        )
 
         raw_id = row[idx["Id"]].strip()
         if not raw_id:
@@ -356,6 +452,11 @@ def _load_patients(
 
         valid_patients[raw_id] = (birth_date, death_date)
 
+        ssn_val = row[idx["SSN"]].strip()
+        if ssn_val:
+            ssn_counts[ssn_val] += 1
+            ssn_by_loaded_row.append((row_num, ssn_val))
+
         pseudo_id = privacy.pseudonymize("PAT", raw_id)
         shifted_birth = privacy.shift_iso_date(birth_date, raw_id)
         shifted_death = privacy.shift_iso_date(death_date, raw_id)
@@ -390,6 +491,19 @@ def _load_patients(
         )
         loaded += 1
 
+    # Flag patients sharing an SSN with another distinct patient (never store the SSN!)
+    for rnum, ssn_val in ssn_by_loaded_row:
+        if ssn_counts[ssn_val] > 1:
+            audit.record(
+                source_file="patients.csv",
+                row_number=rnum,
+                rule_id="PAT_SHARED_SSN_FLAGGED",
+                action="FLAGGED",
+                reason="SSN shared by multiple distinct patient rows (kept separate; value redacted)",
+                detail="Value redacted (PII-bearing file)",
+                rule_description="Flag distinct patients sharing the same SSN without dropping or exposing the SSN",
+            )
+
     if batch:
         conn.executemany(
             """
@@ -409,6 +523,7 @@ def _load_conditions(
     conn,
     audit: AuditTracker,
     privacy: PrivacyEngine,
+    screener: IdentifierScreener,
     valid_patients: dict[str, tuple[str, str | None]],
 ) -> dict[str, int]:
     total = loaded = rejected = dupes = 0
@@ -534,6 +649,29 @@ def _load_conditions(
                 rule_description="Reject condition rows with blank CODE",
             )
             continue
+        if screener.has_identifier_in_code(code):
+            rejected += 1
+            audit.record(
+                source_file="conditions.csv",
+                row_number=row_num,
+                rule_id="COND_IDENTIFIER_IN_CODE",
+                action="REJECTED",
+                reason="Condition CODE contained an identifier pattern (value redacted)",
+                detail="code redacted",
+                rule_description="Reject condition rows whose CODE contains PII/UUID/SSN patterns",
+            )
+            continue
+        if desc and screener.has_identifier_in_label(desc):
+            desc = "[REDACTED]"
+            audit.record(
+                source_file="conditions.csv",
+                row_number=row_num,
+                rule_id="COND_TEXT_PII_REDACTED",
+                action="FLAGGED",
+                reason="Identifier detected in condition description (redacted)",
+                detail=f"code={code}",
+                rule_description="Redact identifier tokens found inside condition descriptions",
+            )
 
         after_death = 1 if (death_orig and start_date > death_orig) else 0
         if after_death:
@@ -600,6 +738,7 @@ def _load_medications(
     conn,
     audit: AuditTracker,
     privacy: PrivacyEngine,
+    screener: IdentifierScreener,
     valid_patients: dict[str, tuple[str, str | None]],
 ) -> dict[str, int]:
     total = loaded = rejected = dupes = 0
@@ -712,6 +851,29 @@ def _load_medications(
                 rule_description="Reject medication rows with blank CODE or DESCRIPTION",
             )
             continue
+        if screener.has_identifier_in_code(code):
+            rejected += 1
+            audit.record(
+                source_file="medications.csv",
+                row_number=row_num,
+                rule_id="MED_IDENTIFIER_IN_CODE",
+                action="REJECTED",
+                reason="Medication CODE contained an identifier pattern (value redacted)",
+                detail="code redacted",
+                rule_description="Reject medication rows whose CODE contains PII/UUID/SSN patterns",
+            )
+            continue
+        if screener.has_identifier_in_label(src_desc):
+            src_desc = "[REDACTED]"
+            audit.record(
+                source_file="medications.csv",
+                row_number=row_num,
+                rule_id="MED_TEXT_PII_REDACTED",
+                action="FLAGGED",
+                reason="Identifier detected in medication description (redacted)",
+                detail=f"code={code}",
+                rule_description="Redact identifier tokens found inside medication descriptions",
+            )
 
         # Synthea contains 70 rows where STOP < START by ~6 days (all acute CV orders).
         # Rather than discarding real START events, retain START with stop_date=NULL
@@ -821,6 +983,7 @@ def _load_observations(
     conn,
     audit: AuditTracker,
     privacy: PrivacyEngine,
+    screener: IdentifierScreener,
     valid_patients: dict[str, tuple[str, str | None]],
 ) -> dict[str, int]:
     total = loaded = rejected = dupes = 0
@@ -919,10 +1082,45 @@ def _load_observations(
                 rule_description="Reject observation rows with blank CODE",
             )
             continue
+        if screener.has_identifier_in_code(code):
+            rejected += 1
+            audit.record(
+                source_file="observations.csv",
+                row_number=row_num,
+                rule_id="OBS_IDENTIFIER_IN_CODE",
+                action="REJECTED",
+                reason="Observation CODE contained an identifier pattern (value redacted)",
+                detail="code redacted",
+                rule_description="Reject observation rows whose CODE contains PII/UUID/SSN patterns",
+            )
+            continue
 
         obs_type = row[idx["TYPE"]].strip() or None
         raw_val = row[idx["VALUE"]].strip()
         raw_unit = row[idx["UNITS"]].strip()
+        stored_text: str | None = raw_val if raw_val != "" else None
+
+        # Screen free-text observations for excessive length (e.g., unique ECG waveforms) or PII
+        if obs_type == "text" and stored_text is not None:
+            if len(stored_text) > MAX_TEXT_LENGTH:
+                stored_text = None
+                audit.count_only(
+                    source_file="observations.csv",
+                    rule_id="OBS_TEXT_TOO_LONG_SUPPRESSED",
+                    action="TRANSFORMED",
+                    description=f"Redacted free-text observation value longer than {MAX_TEXT_LENGTH} chars (e.g., ECG waveforms)",
+                )
+            elif screener.has_identifier_in_text(stored_text):
+                stored_text = None
+                audit.record(
+                    source_file="observations.csv",
+                    row_number=row_num,
+                    rule_id="OBS_TEXT_PII_REDACTED",
+                    action="FLAGGED",
+                    reason="Identifier/PII detected in free-text observation VALUE (redacted)",
+                    detail=f"code={code}",
+                    rule_description="Redact free-text observation values matching patient PII, SSNs, or UUIDs",
+                )
 
         value_numeric: float | None = None
         if obs_type == "numeric":
@@ -941,14 +1139,14 @@ def _load_observations(
                 continue
             value_numeric = parsed_num
 
-        # Unit normalization + strict canonical unit validation
+        # Unit normalization + value-aware mislabel repair + strict canonical validation
         canonical_unit: str | None = raw_unit or None
         unit_normalized_flag = 0
         rule_entry = UNIT_NORMALIZATION_RULES.get((code, raw_unit))
         if rule_entry is not None:
             canonical_unit, multiplier, note = rule_entry
             if value_numeric is not None:
-                value_numeric = value_numeric * multiplier
+                value_numeric = round(value_numeric * multiplier, 4)
             unit_normalized_flag = 1
             audit.count_only(
                 source_file="observations.csv",
@@ -956,6 +1154,20 @@ def _load_observations(
                 action="TRANSFORMED",
                 description=f"LOINC {code}: '{raw_unit}' -> '{canonical_unit}' ({note})",
             )
+
+        mislabel_entry = VALUE_MISLABEL_RULES.get(code)
+        if mislabel_entry is not None and value_numeric is not None:
+            expected_lbl, gt_thr, scale, note = mislabel_entry
+            if canonical_unit == expected_lbl and value_numeric > gt_thr:
+                value_numeric = round(value_numeric * scale, 4)
+                stored_text = f"{value_numeric:g}"
+                unit_normalized_flag = 1
+                audit.count_only(
+                    source_file="observations.csv",
+                    rule_id=f"OBS_UNIT_MISLABELLED_{code}",
+                    action="REPAIRED",
+                    description=f"LOINC {code}: {note}",
+                )
 
         expected_unit = EXPECTED_CANONICAL_UNIT.get(code)
         if expected_unit is not None and canonical_unit != expected_unit:
@@ -1013,7 +1225,7 @@ def _load_observations(
                 privacy.shift_iso_date(obs_date, raw_pat),
                 code,
                 desc,
-                raw_val if raw_val != "" else None,
+                stored_text,
                 value_numeric,
                 canonical_unit,
                 raw_unit or None,

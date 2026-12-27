@@ -1,4 +1,5 @@
-"""Module 4: Privacy controls — keyed HMAC pseudonymization and per-patient date shifting.
+"""Module 4: Privacy controls — keyed HMAC pseudonymization, Gregorian-cycle date shifting,
+and fast in-memory identifier screening for free-text and code fields.
 
 Guarantees:
 1. Original IDs (Id/PATIENT, ENCOUNTER, PAYER) are replaced with stable, irreversible
@@ -6,10 +7,12 @@ Guarantees:
    all four tables.
 2. Direct & fine-grained geographic PII columns (SSN, DRIVERS, PASSPORT, names,
    address, city, county, ZIP, LAT, LON, birthplace) are dropped before database load.
-3. Optional per-patient consistent date shifting shifts EVERY date for a patient by the
-   same non-zero integer offset across all four files, preserving exact age-at-event
-   and relative day ordering (so the research question answer is mathematically invariant).
-4. Neither the HMAC secret nor any patient's shift offset is ever written to the database.
+3. Optional per-patient consistent date shifting uses non-zero multiples of 1,461 days
+   (4 Gregorian years) across all four files, preserving BOTH exact elapsed day intervals
+   AND exact calendar age (including Feb 29 leap-day birthdays) across 1901-2099.
+4. `IdentifierScreener` catches patient IDs, dashed/dashless SSNs, licences, passports,
+   names, and addresses planted inside free-text lab notes, codes, or descriptions.
+5. Neither the HMAC secret nor any patient's shift offset is ever written to the database.
 """
 
 from __future__ import annotations
@@ -17,10 +20,33 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 from datetime import date, timedelta
 
 from src.config import DEFAULT_DATE_SHIFT_MAX_DAYS
+
+_UUID_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
+_SSN_DASH_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_WORD_RE = re.compile(r"[a-z0-9']+", re.IGNORECASE)
+
+# Exclude tiny name particles / common clinical words from single-token name matching
+# so real categories like "White" or clinical terms never false-positive.
+_SAFE_COMMON_WORDS = frozenset(
+    {
+        "white", "black", "brown", "green", "gray", "grey", "smith", "young", "king",
+        "long", "short", "high", "low", "normal", "positive", "negative", "none",
+        "never", "former", "current", "smoker", "male", "female", "other", "unknown",
+        "diabetes", "metformin", "insulin", "blood", "urine", "serum", "plasma",
+        "heart", "renal", "pain", "mass", "rate", "level", "index", "score", "test",
+        "west", "east", "north", "south", "park", "hill", "lake", "lane", "road",
+        "street", "avenue", "suite", "unit", "apt", "court", "drive", "place",
+    }
+)
 
 
 def resolve_hmac_key(env_var: str = "CLINICAL_PLATFORM_HMAC_KEY") -> tuple[bytes, str]:
@@ -33,6 +59,138 @@ def resolve_hmac_key(env_var: str = "CLINICAL_PLATFORM_HMAC_KEY") -> tuple[bytes
     if env_val:
         return env_val.encode("utf-8"), f"env:{env_var}"
     return secrets.token_bytes(32), "ephemeral:csprng"
+
+
+class IdentifierScreener:
+    """Fast in-memory screener catching PII planted in free-text notes or codes.
+
+    Uses hash-set token intersection (O(words) per string) and squashed-ID lookup
+    so screening 100k+ text observations completes in a fraction of a second.
+    """
+
+    def __init__(self) -> None:
+        self._squashed_ids: set[str] = set()
+        self._name_tokens: set[str] = set()
+        self._full_names: set[str] = set()
+        self._code_cache: dict[str, bool] = {}
+        self._label_cache: dict[str, bool] = {}
+        self._text_cache: dict[str, bool] = {}
+
+    def register_patient_row(
+        self,
+        *,
+        raw_id: str = "",
+        ssn: str = "",
+        drivers: str = "",
+        passport: str = "",
+        first: str = "",
+        last: str = "",
+        maiden: str = "",
+        address: str = "",
+    ) -> None:
+        for id_val in (raw_id, ssn, drivers, passport):
+            sq = _NON_ALNUM_RE.sub("", id_val.lower())
+            if len(sq) >= 6:
+                self._squashed_ids.add(sq)
+
+        first_l = first.strip().lower()
+        last_l = last.strip().lower()
+        if first_l and last_l:
+            self._full_names.add(f"{first_l} {last_l}")
+            self._full_names.add(f"{first_l}_{last_l}")
+
+        for name_val in (first, last, maiden):
+            for tok in _WORD_RE.findall(name_val.lower()):
+                if len(tok) >= 4 and tok not in _SAFE_COMMON_WORDS:
+                    self._name_tokens.add(tok)
+
+        addr_sq = _NON_ALNUM_RE.sub("", address.lower())
+        if len(addr_sq) >= 8:
+            self._squashed_ids.add(addr_sq)
+
+    def has_identifier_in_code(self, code: str) -> bool:
+        cached = self._code_cache.get(code)
+        if cached is not None:
+            return cached
+        hit = False
+        if _UUID_RE.search(code) or _SSN_DASH_RE.search(code):
+            hit = True
+        else:
+            sq = _NON_ALNUM_RE.sub("", code.lower())
+            if len(sq) >= 6 and sq in self._squashed_ids:
+                hit = True
+        self._code_cache[code] = hit
+        return hit
+
+    def has_identifier_in_label(self, label: str) -> bool:
+        """Precision screener for structured vocabulary labels (SNOMED/RxNorm descriptions).
+
+        Catches UUIDs, dashed/dashless SSNs, licences, passports, full names
+        ('First Last'), and names with numeric suffixes ('Gregg522') without
+        false-positiving on clinical English words like 'gait' in 'Abnormal gait'.
+        """
+        cached = self._label_cache.get(label)
+        if cached is not None:
+            return cached
+        hit = False
+        if _UUID_RE.search(label) or _SSN_DASH_RE.search(label):
+            hit = True
+        else:
+            low = label.lower()
+            words = _WORD_RE.findall(low)
+            for w in words:
+                if w in self._squashed_ids:
+                    hit = True
+                    break
+                if w in self._name_tokens and any(ch.isdigit() for ch in w):
+                    hit = True
+                    break
+            if not hit:
+                for a, b in zip(words, words[1:]):
+                    if f"{a} {b}" in self._full_names or f"{a}_{b}" in self._full_names:
+                        hit = True
+                        break
+        self._label_cache[label] = hit
+        return hit
+
+    def has_identifier_in_text(self, text: str) -> bool:
+        cached = self._text_cache.get(text)
+        if cached is not None:
+            return cached
+        hit = False
+        if _UUID_RE.search(text) or _SSN_DASH_RE.search(text):
+            hit = True
+        else:
+            low = text.lower()
+            # Fast token lookup for names & squashed IDs (catches dashless SSNs / MRNs)
+            words = _WORD_RE.findall(low)
+            for w in words:
+                if w in self._name_tokens:
+                    hit = True
+                    break
+                if w in self._squashed_ids:
+                    hit = True
+                    break
+            if not hit:
+                # Check adjacent word pairs against full_names & squashed IDs
+                for a, b in zip(words, words[1:]):
+                    if f"{a} {b}" in self._full_names or f"{a}_{b}" in self._full_names:
+                        hit = True
+                        break
+                if not hit:
+                    sq = _NON_ALNUM_RE.sub("", low)
+                    if len(sq) >= 9:
+                        # Catch embedded dashless SSNs / IDs of length 9-12 via sliding hash check
+                        for length in (9, 10):
+                            for i in range(0, len(sq) - length + 1):
+                                sub = sq[i : i + length]
+                                if sub[0].isdigit() and sub in self._squashed_ids:
+                                    hit = True
+                                    break
+                            if hit:
+                                break
+        self._text_cache[text] = hit
+        return hit
 
 
 class PrivacyEngine:
@@ -65,11 +223,8 @@ class PrivacyEngine:
     def patient_shift_days(self, raw_patient_id: str) -> int:
         """Deterministic non-zero day offset preserving exact calendar age and day deltas.
 
-        Mathematical insight: shifting by an arbitrary non-multiple of 1,461 days
-        (4 Gregorian years = 365*4 + 1 leap day) across a leap-year boundary can
-        change (month, day) relative to a patient's birth date and flip an exact
-        age-18 check (e.g., 2000-02-29 -> 2018-02-28 flips 17 -> 18 under +2 days!).
-        Using non-zero multiples of 1,461 days within 1901-2099 guarantees BOTH:
+        Using non-zero multiples of 1,461 days (4 Gregorian years = 365*4 + 1 leap day)
+        within 1901-2099 guarantees BOTH:
           1. Exact elapsed days (t2 - t1) are unchanged across all four files.
           2. Exact calendar age (year/month/day, including Feb 29) is invariant.
         """
@@ -81,8 +236,6 @@ class PrivacyEngine:
         msg = f"DATE_SHIFT:{raw_patient_id}".encode("utf-8")
         digest = hmac.new(self._key, msg, hashlib.sha256).digest()
         n = int.from_bytes(digest[:8], "big")
-        # Default cycle choices: {-8y, -4y, +4y, +8y} in days (1461 * k)
-        # If caller explicitly requests a small custom max_shift_days (< 1461), use [-M, M] \ {0}.
         if self.max_shift_days >= 1461:
             max_cycles = self.max_shift_days // 1461
             choices = [1461 * k for k in range(-max_cycles, max_cycles + 1) if k != 0]

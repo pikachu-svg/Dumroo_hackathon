@@ -113,6 +113,7 @@ PATIENT_SAFE_COLUMNS = (
 
 # Privacy thresholds
 K_ANONYMITY_THRESHOLD = 10
+MAX_TEXT_LENGTH = 200  # Suppress long free-text payloads (e.g., raw ECG waveforms)
 DEFAULT_DATE_SHIFT_MAX_DAYS = 2922  # ±2 Gregorian 4-year cycles (±1461 / ±2922 days) for exact leap-year & age invariance
 
 # Research question clinical codes (standard public vocabularies — no patient IDs!)
@@ -162,11 +163,26 @@ UNIT_NORMALIZATION_RULES: dict[tuple[str, str], tuple[str, float, str]] = {
 # or quarantined when an unknown/incompatible unit appears. We quarantine unknown units explicitly.
 EXPECTED_CANONICAL_UNIT: dict[str, str] = {
     "4548-4": "%",
+    "2885-2": "g/dL",
     "33914-3": "mL/min/{1.73_m2}",
     "6768-6": "U/L",
     "1742-6": "U/L",
     "1920-8": "U/L",
     "10834-0": "g/dL",
+}
+
+# Value-aware unit mislabel rules discovered by inspecting numeric distributions.
+# Format: loinc_code -> (unit_label, value_gt_threshold, scale_factor, note)
+# For 2885-2 (Total Protein), normal serum protein is 6.0-8.3 g/dL (60-83 g/L).
+# Profiling found 1,811 rows <= 15.0 g/dL and 12,773 rows > 15.0 (med 68.6),
+# proving the latter are in g/L mislabeled as g/dL.
+VALUE_MISLABEL_RULES: dict[str, tuple[str, float, float, str]] = {
+    "2885-2": (
+        "g/dL",
+        15.0,
+        0.1,
+        "Values > 15.0 labeled g/dL are physically in g/L (normal 60-83 g/L); rescaled x0.1 to g/dL",
+    ),
 }
 
 

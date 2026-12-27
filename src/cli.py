@@ -21,6 +21,7 @@ from src.audit import (
 from src.config import DEFAULT_DATE_SHIFT_MAX_DAYS, K_ANONYMITY_THRESHOLD, PipelineConfig
 from src.normalize import run_etl_pipeline
 from src.query_api import SafeQueryService, serve_api
+from src.verify import verify_against_raw_csvs
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -31,10 +32,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         date_shift_max_days=args.date_shift_max_days,
         k_threshold=args.k_threshold,
     )
+    audit_csv = Path(args.db_path).parent / "audit_log.csv"
     print(f"[1/4] Building clean zero-PII database from: {cfg.data_dir}")
-    summary = run_etl_pipeline(cfg)
+    summary = run_etl_pipeline(cfg, audit_csv_path=audit_csv)
 
-    service = SafeQueryService(cfg.db_path, k_threshold=cfg.k_threshold)
+    service = SafeQueryService(cfg.db_path, k_threshold=cfg.k_threshold, enforce_ledger=False)
     rq = service.answer_research_question()
 
     print("[2/4] Research Question Result:")
@@ -51,6 +53,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"dupes={st['duplicates_removed']:>5,}  rejected={st['rejected']:>4,}"
         )
     print(f"      quarantine table total rows (rejected + duplicates + flagged): {summary['quarantine_rows']:,}")
+    print(f"      human-readable audit CSV written to: {audit_csv}")
 
     audit_report: dict[str, object] = {}
     if not args.skip_audit:
@@ -69,7 +72,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"({diff['single_patient_isolations_found']} isolating exactly 1 patient)"
         )
         if not leak["passed"]:
-            print("ERROR: PII leak scan failed!", file=sys.stderr)
+            Path(cfg.db_path).unlink(missing_ok=True)
+            print("ERROR: PII leak scan failed! Output database removed.", file=sys.stderr)
             return 1
 
     if args.report_out:
@@ -104,8 +108,22 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0 if (leak["passed"] and invariance["passed"]) else 1
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    result = verify_against_raw_csvs(Path(args.data_dir), Path(args.db_path))
+    print(json.dumps(result, indent=2))
+    return 0 if result["passed"] else 1
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
-    serve_api(args.db_path, host=args.host, port=args.port, k_threshold=args.k_threshold)
+    ledger_path = None if args.no_ledger else (Path(args.db_path).parent / "query_ledger.json")
+    serve_api(
+        args.db_path,
+        host=args.host,
+        port=args.port,
+        k_threshold=args.k_threshold,
+        enforce_ledger=not args.no_ledger,
+        ledger_path=ledger_path,
+    )
     return 0
 
 
@@ -132,11 +150,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--k-threshold", type=int, default=K_ANONYMITY_THRESHOLD)
     p_audit.set_defaults(func=cmd_audit)
 
+    p_verify = sub.add_parser("verify", help="Independent pure-CSV double-programming verification.")
+    p_verify.add_argument("--data-dir", required=True, type=Path)
+    p_verify.add_argument("--db-path", default=Path("artifacts/platform.db"), type=Path)
+    p_verify.set_defaults(func=cmd_verify)
+
     p_serve = sub.add_parser("serve", help="Start the read-only privacy-guarded HTTP Query API.")
     p_serve.add_argument("--db-path", default=Path("artifacts/platform.db"), type=Path)
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--k-threshold", type=int, default=K_ANONYMITY_THRESHOLD)
+    p_serve.add_argument("--no-ledger", action="store_true", help="Disable CellPartitionLedger (demo only).")
     p_serve.set_defaults(func=cmd_serve)
 
     return parser

@@ -20,11 +20,13 @@ from src.config import EXPECTED_COLUMNS, PipelineConfig
 from src.normalize import normalize_calendar_date, normalize_generic_drug, run_etl_pipeline
 from src.privacy import PrivacyEngine, compute_age_years, resolve_hmac_key
 from src.query_api import (
+    CellPartitionLedger,
     CohortQuery,
     QueryValidationError,
     SafeQueryService,
     make_http_handler,
 )
+from src.verify import verify_against_raw_csvs
 from http.server import ThreadingHTTPServer
 
 
@@ -376,6 +378,107 @@ class TestBadInputsRedTeam(unittest.TestCase):
         sim = simulate_differencing_attack(self.db, k_threshold=10)
         self.assertTrue(sim["attack_demonstrated"])
         self.assertGreaterEqual(sim["single_patient_isolations_found"], 1)
+
+    def test_double_programming_verifier_matches(self) -> None:
+        res = verify_against_raw_csvs(self.data, self.db)
+        self.assertTrue(res["passed"], f"Verifier mismatch: {res}")
+        self.assertEqual(res["independent_raw_csv_count"], 12)
+        self.assertEqual(res["clean_db_pipeline_count"], 12)
+
+    def test_rounded_catalogue_hides_small_cells(self) -> None:
+        cat = self.service.get_rounded_catalogue("diagnoses")
+        self.assertTrue(any(item["code"] == "44054006" and item["patient_count_floor"] == 10 for item in cat))
+
+
+class TestV2HardeningAndLedger(unittest.TestCase):
+    """Tests for v2 upgrades inspired by adversarial & privacy auditing."""
+
+    def test_cell_partition_ledger_blocks_pairwise_complement_and_inclusion_exclusion(self) -> None:
+        # 50-patient universe, k=10
+        ledger = CellPartitionLedger(universe_size=50, k_threshold=10)
+        # 1. Pairwise subtraction: 20 allowed, 19 (subset) creates size-1 atom -> BLOCKED
+        q20 = (1 << 20) - 1
+        q19 = (1 << 19) - 1
+        self.assertTrue(ledger.check_and_commit(q20))
+        self.assertTrue(ledger.check_and_commit(q20))  # idempotent replay allowed
+        self.assertFalse(ledger.check_and_commit(q19))  # blocked!
+
+        # 2. Complement attack: 45 leaves 5 < 10 outside -> BLOCKED
+        ledger2 = CellPartitionLedger(universe_size=50, k_threshold=10)
+        self.assertFalse(ledger2.check_and_commit((1 << 45) - 1))
+
+        # 3. 4-query inclusion-exclusion attack: A=[0..29] (30), X=[0..14] (15), Y=[12..26] (15)
+        #    |A & X & Y| = |[12..14]| = 3 < 10 -> 3rd query splits atom below 10 -> BLOCKED!
+        ledger3 = CellPartitionLedger(universe_size=50, k_threshold=10)
+        a_mask = (1 << 30) - 1
+        x_mask = (1 << 15) - 1
+        y_mask = ((1 << 15) - 1) << 12
+        self.assertTrue(ledger3.check_and_commit(a_mask))   # splits into 30, 20
+        self.assertTrue(ledger3.check_and_commit(x_mask))   # splits into 15, 15, 20
+        self.assertFalse(ledger3.check_and_commit(y_mask))  # would expose |12..14|=3 -> BLOCKED!
+
+    def test_protein_mislabel_shared_ssn_text_pii_and_waveform_suppression(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "csv"
+            data.mkdir()
+            db = Path(tmp) / "clean.db"
+
+            patients = [
+                _make_patient(f"11111111-0000-4000-8000-{i:012d}", "1980-01-01", ssn_num=i)
+                for i in range(1, 13)
+            ]
+            # Share patient 1's SSN with patient 12
+            patients[11]["SSN"] = patients[0]["SSN"]
+
+            p1 = patients[0]["Id"]
+            p1_name = f"{patients[0]['FIRST']} {patients[0]['LAST']}"
+            p1_ssn_dashless = patients[0]["SSN"].replace("-", "")
+
+            obs = [
+                # 2885-2 Total Protein: one normal (6.8) and one mislabeled g/L (68.6 -> 6.86)
+                {"DATE": "2020-01-01T00:00:00Z", "PATIENT": p1, "CODE": "2885-2", "DESCRIPTION": "Total Protein", "VALUE": "6.8", "UNITS": "g/dL", "TYPE": "numeric"},
+                {"DATE": "2020-01-02T00:00:00Z", "PATIENT": p1, "CODE": "2885-2", "DESCRIPTION": "Total Protein", "VALUE": "68.6", "UNITS": "g/dL", "TYPE": "numeric"},
+                # PII planted inside free-text note (full name + dashless SSN)
+                {"DATE": "2020-01-03T00:00:00Z", "PATIENT": p1, "CODE": "8302-2", "DESCRIPTION": "Note", "VALUE": f"Seen {p1_name} id {p1_ssn_dashless}", "UNITS": "", "TYPE": "text"},
+                # SSN planted inside observation CODE
+                {"DATE": "2020-01-04T00:00:00Z", "PATIENT": p1, "CODE": patients[0]["SSN"], "DESCRIPTION": "BadCode", "VALUE": "1.0", "UNITS": "", "TYPE": "text"},
+                # Unique >200-char ECG waveform
+                {"DATE": "2020-01-05T00:00:00Z", "PATIENT": p1, "CODE": "29303009", "DESCRIPTION": "ECG", "VALUE": "W" * 350, "UNITS": "", "TYPE": "text"},
+                # Rare free-text note held by only 1 patient (<10)
+                {"DATE": "2020-01-06T00:00:00Z", "PATIENT": p1, "CODE": "69453-9", "DESCRIPTION": "Cause", "VALUE": "ultra rare clinical string", "UNITS": "", "TYPE": "text"},
+            ]
+            # Common text value held by all 12 patients (>=10) -> should be KEPT
+            for p in patients:
+                obs.append({"DATE": "2020-02-01T00:00:00Z", "PATIENT": p["Id"], "CODE": "72166-2", "DESCRIPTION": "Smoking status", "VALUE": "Never smoker", "UNITS": "", "TYPE": "text"})
+
+            _write_csv(data, "patients.csv", patients)
+            _write_csv(data, "conditions.csv", [])
+            _write_csv(data, "medications.csv", [])
+            _write_csv(data, "observations.csv", obs)
+
+            summary = run_etl_pipeline(PipelineConfig(data_dir=str(data), db_path=str(db)))
+            rules = {r["rule_id"]: r["affected_rows"] for r in summary["rules"]}
+            self.assertEqual(rules.get("PAT_SHARED_SSN_FLAGGED"), 2)
+            self.assertEqual(rules.get("OBS_UNIT_MISLABELLED_2885-2"), 1)
+            self.assertEqual(rules.get("OBS_IDENTIFIER_IN_CODE"), 1)
+            self.assertEqual(rules.get("OBS_TEXT_PII_REDACTED"), 1)
+            self.assertEqual(rules.get("OBS_TEXT_TOO_LONG_SUPPRESSED"), 1)
+            self.assertEqual(rules.get("OBS_TEXT_SUPPRESSED_RARE"), 1)
+
+            # Verify numeric repair values AND rare text redacted while common text kept
+            import sqlite3
+            conn = sqlite3.connect(str(db))
+            prot_vals = sorted(r[0] for r in conn.execute("SELECT value_numeric FROM observations WHERE code='2885-2'").fetchall())
+            self.assertEqual(prot_vals, [6.8, 6.86])
+            smoking_kept = conn.execute("SELECT COUNT(*) FROM observations WHERE code='72166-2' AND value_text='Never smoker'").fetchone()[0]
+            self.assertEqual(smoking_kept, 12)
+            rare_null = conn.execute("SELECT value_text FROM observations WHERE code='69453-9'").fetchone()[0]
+            self.assertIsNone(rare_null)
+            conn.close()
+
+            # Leak scanner must pass with 0 leaks even with planted PII & dashless SSN
+            leak = scan_for_pii_leakage(data, db)
+            self.assertTrue(leak["passed"], f"Leak scanner failed: {leak}")
 
 
 if __name__ == "__main__":
