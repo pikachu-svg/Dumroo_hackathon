@@ -15,6 +15,7 @@ Safety guarantees:
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 from dataclasses import dataclass, field
@@ -187,6 +188,8 @@ class CohortQuery:
                 lab_value = float(lab_value_raw)
             except (TypeError, ValueError) as exc:
                 raise QueryValidationError(f"lab_value must be numeric, got {lab_value_raw!r}") from exc
+            if not math.isfinite(lab_value):
+                raise QueryValidationError("lab_value must be a finite number (NaN/Infinity rejected).")
 
         lab_code = _clean_str(payload.get("lab_code"))
         lab_unit = _clean_str(payload.get("lab_unit"))
@@ -233,7 +236,13 @@ def _clean_str(val: Any) -> str | None:
     if val is None:
         return None
     s = str(val).strip()
-    return s if s else None
+    if not s:
+        return None
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise QueryValidationError("Invalid Unicode surrogate in filter parameter.") from exc
+    return s
 
 
 def _clean_lower(val: Any) -> str | None:

@@ -12,6 +12,7 @@ later-day (`obs_date > first_metformin_date`) comparison.
 from __future__ import annotations
 
 import csv
+import math
 import re
 from datetime import date
 from pathlib import Path
@@ -22,6 +23,7 @@ from src.config import (
     HBA1C_DEFAULT_THRESHOLD,
     HBA1C_EXPECTED_UNIT,
     HBA1C_LOINC_CODE,
+    K_ANONYMITY_THRESHOLD,
     METFORMIN_KEYWORD,
     MIN_ADULT_AGE,
 )
@@ -49,7 +51,16 @@ def _completed_age(birth: date, as_of: date) -> int:
     return (as_of.year - birth.year) - (1 if (as_of.month, as_of.day) < (birth.month, birth.day) else 0)
 
 
-def verify_against_raw_csvs(data_dir: Path, db_path: Path) -> dict[str, Any]:
+def _mask_small(count: int, k_threshold: int) -> int | str:
+    return count if count >= k_threshold else f"<{k_threshold} (suppressed)"
+
+
+def verify_against_raw_csvs(
+    data_dir: Path,
+    db_path: Path,
+    *,
+    k_threshold: int = K_ANONYMITY_THRESHOLD,
+) -> dict[str, Any]:
     """Compare clean DB answer against an independent pure-CSV calculation."""
     births: dict[str, date] = {}
     with (data_dir / "patients.csv").open("r", encoding="utf-8", newline="") as fh:
@@ -119,7 +130,7 @@ def verify_against_raw_csvs(data_dir: Path, db_path: Path) -> dict[str, Any]:
                 val = float(row[i_val].strip())
             except ValueError:
                 continue
-            if not (0.0 < val <= 30.0):
+            if not math.isfinite(val) or not (0.0 < val <= 30.0):
                 continue
             if val > HBA1C_DEFAULT_THRESHOLD:
                 if dt > eligible[pid]:
@@ -133,7 +144,7 @@ def verify_against_raw_csvs(data_dir: Path, db_path: Path) -> dict[str, Any]:
 
     return {
         "passed": raw_count == pipeline_count,
-        "independent_raw_csv_count": raw_count,
-        "clean_db_pipeline_count": pipeline_count,
-        "same_day_only_excluded_count": len(same_day_only - matched),
+        "independent_raw_csv_count": _mask_small(raw_count, k_threshold),
+        "clean_db_pipeline_count": _mask_small(pipeline_count, k_threshold),
+        "same_day_only_excluded_count": _mask_small(len(same_day_only - matched), k_threshold),
     }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import math
 import os
 import re
 from collections import Counter
@@ -140,9 +141,12 @@ def parse_optional_float(raw: str) -> tuple[float | None, str | None]:
     if val == "":
         return None, None
     try:
-        return float(val), None
+        parsed = float(val)
     except ValueError:
         return None, f"Non-numeric value: {val[:24]}"
+    if not math.isfinite(parsed):
+        return None, f"Non-finite numeric value: {val[:24]}"
+    return parsed, None
 
 
 def parse_optional_int(raw: str) -> tuple[int | None, str | None]:
@@ -211,6 +215,15 @@ def run_etl_pipeline(
         stats["observations.csv"] = _load_observations(
             data_dir / "observations.csv", conn, audit, privacy, screener, valid_patients
         )
+
+        # Strict row-conservation invariant: no row may ever vanish silently
+        for fname, st in stats.items():
+            accounted = st["loaded"] + st["rejected"] + st["duplicates_removed"]
+            if st["total_rows"] != accounted:
+                raise RuntimeError(
+                    f"Row conservation failure in {fname}: "
+                    f"total={st['total_rows']} != loaded+rejected+dupes={accounted}"
+                )
 
         # Post-load k-anonymity suppression of rare free-text observation values
         _suppress_rare_observation_text(conn, audit, config.k_threshold)

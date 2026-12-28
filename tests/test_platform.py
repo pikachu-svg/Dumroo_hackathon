@@ -15,9 +15,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from src.audit import scan_for_pii_leakage, simulate_differencing_attack, verify_date_shift_invariance
+from src.audit import measure_ledger_utility, scan_for_pii_leakage, simulate_differencing_attack, verify_date_shift_invariance
 from src.config import EXPECTED_COLUMNS, PipelineConfig
-from src.normalize import normalize_calendar_date, normalize_generic_drug, run_etl_pipeline
+from src.normalize import normalize_calendar_date, normalize_generic_drug, parse_optional_float, run_etl_pipeline
 from src.privacy import PrivacyEngine, compute_age_years, resolve_hmac_key
 from src.query_api import (
     CellPartitionLedger,
@@ -479,6 +479,40 @@ class TestV2HardeningAndLedger(unittest.TestCase):
             # Leak scanner must pass with 0 leaks even with planted PII & dashless SSN
             leak = scan_for_pii_leakage(data, db)
             self.assertTrue(leak["passed"], f"Leak scanner failed: {leak}")
+
+    def test_non_finite_numbers_and_surrogates_rejected(self) -> None:
+        # CSV float parser rejects NaN, inf, -inf
+        for bad in ("NaN", "nan", "inf", "-inf", "1e999"):
+            val, err = parse_optional_float(bad)
+            self.assertIsNone(val)
+            self.assertIsNotNone(err)
+
+        # Query API rejects NaN, Infinity, 1e999, and lone UTF-16 surrogates
+        for bad_val in ("NaN", "Infinity", "-Infinity", "1e999", float("nan"), float("inf")):
+            with self.assertRaises(QueryValidationError):
+                CohortQuery.from_dict({"lab_code": "4548-4", "lab_op": ">", "lab_value": bad_val})
+        with self.assertRaises(QueryValidationError):
+            CohortQuery.from_dict({"condition_code": "44054006\ud800"})
+
+    def test_verify_masks_counts_below_k(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "small"
+            data.mkdir()
+            db = Path(tmp) / "small.db"
+            # Only 2 matching patients (< 10) -> verify must mask raw counts!
+            patients = [_make_patient(f"22222222-0000-4000-8000-{i:012d}", "1980-01-01", ssn_num=i) for i in (1, 2)]
+            conds = [{"START": "2018-01-01", "PATIENT": p["Id"], "CODE": "44054006", "DESCRIPTION": "Diabetes"} for p in patients]
+            meds = [{"START": "2020-01-01T00:00:00Z", "PATIENT": p["Id"], "CODE": "860975", "DESCRIPTION": "Metformin 500 MG Oral Tablet"} for p in patients]
+            obs = [{"DATE": "2020-02-01T00:00:00Z", "PATIENT": p["Id"], "CODE": "4548-4", "DESCRIPTION": "HbA1c", "VALUE": "7.0", "UNITS": "%", "TYPE": "numeric"} for p in patients]
+            _write_csv(data, "patients.csv", patients)
+            _write_csv(data, "conditions.csv", conds)
+            _write_csv(data, "medications.csv", meds)
+            _write_csv(data, "observations.csv", obs)
+            run_etl_pipeline(PipelineConfig(data_dir=str(data), db_path=str(db)))
+            res = verify_against_raw_csvs(data, db)
+            self.assertTrue(res["passed"])
+            self.assertEqual(res["independent_raw_csv_count"], "<10 (suppressed)")
+            self.assertEqual(res["clean_db_pipeline_count"], "<10 (suppressed)")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from src.audit import (
+    measure_ledger_utility,
     scan_for_pii_leakage,
     simulate_differencing_attack,
     verify_date_shift_invariance,
@@ -98,11 +99,13 @@ def cmd_audit(args: argparse.Namespace) -> int:
     leak = scan_for_pii_leakage(data_dir, db_path, k_threshold=args.k_threshold)
     invariance = verify_date_shift_invariance(data_dir)
     diff = simulate_differencing_attack(db_path, k_threshold=args.k_threshold)
+    utility = measure_ledger_utility(db_path, k_threshold=args.k_threshold)
 
     report = {
         "pii_leak_scan": leak,
         "date_shift_invariance": invariance,
         "differencing_attack_simulation": diff,
+        "ledger_utility_benchmark": utility,
     }
     print(json.dumps(report, indent=2))
     return 0 if (leak["passed"] and invariance["passed"]) else 1

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import json
+import random
 import re
 import sqlite3
 import tempfile
@@ -41,7 +42,7 @@ from src.config import (
 )
 from src.normalize import run_etl_pipeline
 from src.privacy import resolve_hmac_key
-from src.query_api import CohortQuery, SafeQueryService
+from src.query_api import CellPartitionLedger, CohortQuery, SafeQueryService
 
 UUID_RE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
@@ -289,5 +290,112 @@ def simulate_differencing_attack(
             "but adjacent legal queries (both >= 10) can be subtracted to reveal counts < 10 "
             "or even isolate 1 individual. Production defenses: differential privacy noise, "
             "rounded/bucketed counts, coarse pre-defined lab bins, and per-user query budgets."
+        ),
+    }
+
+
+def measure_ledger_utility(
+    db_path: Path,
+    *,
+    k_threshold: int = K_ANONYMITY_THRESHOLD,
+    trials: int = 20,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """Quantify the privacy-vs-utility tradeoff of `CellPartitionLedger`.
+
+    Starts with the hackathon research question, then draws random sequences of
+    the top 12 largest diagnosis/drug cohorts across `trials` shuffled runs and
+    records the fraction of queries accepted at step 2, 3, 4, and 5.
+    """
+    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    pids = [r[0] for r in conn.execute("SELECT patient_id FROM patients ORDER BY patient_id")]
+    bit_of = {pid: i for i, pid in enumerate(pids)}
+    n = len(pids)
+
+    # Seed query: exact research question bitmask
+    rq_rows = conn.execute(
+        """
+        WITH first_met AS (
+            SELECT patient_id, MIN(start_date) AS first_start
+            FROM medications WHERE generic_name = ? GROUP BY patient_id
+        )
+        SELECT DISTINCT p.patient_id
+        FROM patients p
+        INNER JOIN (SELECT DISTINCT patient_id FROM conditions WHERE code = ?) c
+            ON c.patient_id = p.patient_id
+        INNER JOIN first_met fm ON fm.patient_id = p.patient_id
+        WHERE (
+            CAST(strftime('%Y', fm.first_start) AS INTEGER)
+            - CAST(strftime('%Y', p.birth_date) AS INTEGER)
+            - (strftime('%m-%d', fm.first_start) < strftime('%m-%d', p.birth_date))
+        ) >= ?
+          AND EXISTS (
+              SELECT 1 FROM observations o
+              WHERE o.patient_id = p.patient_id AND o.code = ? AND o.unit = ?
+                AND o.value_numeric > ? AND o.obs_date > fm.first_start
+          )
+        """,
+        (METFORMIN_KEYWORD, DIABETES_SNOMED_CODE, MIN_ADULT_AGE, HBA1C_LOINC_CODE, HBA1C_EXPECTED_UNIT, 5.7),
+    ).fetchall()
+    seed_mask = 0
+    for (pid,) in rq_rows:
+        seed_mask |= 1 << bit_of[pid]
+
+    top_conds = [
+        r[0] for r in conn.execute(
+            "SELECT code FROM conditions GROUP BY code HAVING COUNT(DISTINCT patient_id) >= ? "
+            "ORDER BY COUNT(DISTINCT patient_id) DESC LIMIT 6",
+            (k_threshold,),
+        )
+    ]
+    top_drugs = [
+        r[0] for r in conn.execute(
+            "SELECT generic_name FROM medications GROUP BY generic_name HAVING COUNT(DISTINCT patient_id) >= ? "
+            "ORDER BY COUNT(DISTINCT patient_id) DESC LIMIT 6",
+            (k_threshold,),
+        )
+    ]
+
+    pool: list[int] = []
+    for code in top_conds:
+        m = 0
+        for (pid,) in conn.execute("SELECT DISTINCT patient_id FROM conditions WHERE code = ?", (code,)):
+            m |= 1 << bit_of[pid]
+        pool.append(m)
+    for drug in top_drugs:
+        m = 0
+        for (pid,) in conn.execute("SELECT DISTINCT patient_id FROM medications WHERE generic_name = ?", (drug,)):
+            m |= 1 << bit_of[pid]
+        pool.append(m)
+    conn.close()
+
+    if len(pool) < 4 or n == 0:
+        return {"trials": 0, "pool_size": len(pool), "acceptance_pct_by_step": {}}
+
+    rng = random.Random(seed)
+    steps_to_track = (2, 3, 4, 5)
+    accepted_counts = {s: 0 for s in steps_to_track}
+
+    for _ in range(trials):
+        ledger = CellPartitionLedger(n, k_threshold=k_threshold)
+        ledger.check_and_commit(seed_mask)
+        order = pool[:]
+        rng.shuffle(order)
+        for idx, step in enumerate(steps_to_track):
+            if ledger.check_and_commit(order[idx]):
+                accepted_counts[step] += 1
+
+    return {
+        "trials": trials,
+        "pool_size": len(pool),
+        "k_threshold": k_threshold,
+        "acceptance_pct_by_step": {
+            f"query_{s}": round((accepted_counts[s] / trials) * 100.0, 1)
+            for s in steps_to_track
+        },
+        "note": (
+            "Measures exact cell-partition ledger utility after the seed research question: "
+            "zero-leakage exact answers stay high-safety, though overlapping follow-ups are "
+            "refused more often as atoms shrink (motivates DP/epsilon-budgeting in production)."
         ),
     }
