@@ -18,7 +18,7 @@
    python3 -m unittest discover -s tests -v
    ```
    - `verify` re-computes `66` straight from raw CSVs with zero shared pipeline code.
-   - `15/15` tests pass in `< 0.1s` (including leap-day `1,461`-day invariance & 4-query inclusion-exclusion blocked by the bitmask ledger).
+   - `17/17` tests pass in `0.06s` (including leap-day `1,461`-day invariance, `NaN`/`Infinity`/surrogate checks, and 4-query inclusion-exclusion blocked by the bitmask ledger).
 
 3. **Live "Break Your Own Pipeline" demo (60s):**
    ```bash

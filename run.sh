@@ -24,7 +24,7 @@ echo "=== [2/4] Independent Double-Programming Verification ==="
 python3 -m src.cli verify --data-dir "$DATA_DIR" --db-path "$DB_PATH"
 
 echo ""
-echo "=== [3/4] Automated Test Suite (15 tests) ==="
+echo "=== [3/4] Automated Test Suite (17 tests) ==="
 python3 -m unittest discover -s tests -v
 
 echo ""

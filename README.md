@@ -68,7 +68,7 @@ Endpoints:
 - `GET  /api/v1/audit/metadata` — non-sensitive run metadata
 - `GET  /api/v1/patients` (and `/records`, `/rows`, `/raw`, `/export`) — always returns `403 Forbidden`
 
-### 5. Run the Automated Test Suite (15 Tests)
+### 5. Run the Automated Test Suite (17 Tests)
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -93,13 +93,13 @@ demo/
 ├── demo.mp4      # 71s 1080p H.264 walkthrough video (research answer, rules, leaks, red-team)
 └── red_team.py   # Adversarial live red-team demo (12 bad inputs + hostile queries)
 tests/
-└── test_platform.py  # 15 unit, boundary, ledger, hardening & bad-input tests
+└── test_platform.py  # 17 unit, boundary, ledger, hardening & bad-input tests
 docs/
 ├── one_pager.pdf     # Print-ready 1-page design, limits, differencing defense, and AI log
 ├── one_pager.md      # Markdown source of the one-page write-up
 ├── ai_log.md         # Chronological log of AI usage & mistakes caught
 └── demo_script.md    # Short demo guide + 15-minute live final-round cheat sheet
-run.sh                # One-command runner (pipeline + leak scan + verify + 15 tests)
+run.sh                # One-command runner (pipeline + leak scan + verify + 17 tests)
 ```
 
 ## Research Question Answer (`coherent-clinical-data-csv`)
