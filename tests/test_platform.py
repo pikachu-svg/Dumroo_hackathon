@@ -385,6 +385,14 @@ class TestBadInputsRedTeam(unittest.TestCase):
         self.assertEqual(res["independent_raw_csv_count"], 12)
         self.assertEqual(res["clean_db_pipeline_count"], 12)
 
+    def test_combined_condition_drug_and_demographic_param_order(self) -> None:
+        # Regression test: previously demographic WHERE params were appended before JOIN condition_code!
+        res = self.service.execute_query(
+            CohortQuery(condition_code="44054006", drug_generic="metformin", gender="F", state="Massachusetts")
+        )
+        self.assertFalse(res["suppressed"])
+        self.assertEqual(res["patient_count"], 11)
+
     def test_rounded_catalogue_hides_small_cells(self) -> None:
         cat = self.service.get_rounded_catalogue("diagnoses")
         self.assertTrue(any(item["code"] == "44054006" and item["patient_count_floor"] == 10 for item in cat))

@@ -291,40 +291,41 @@ class SafeQueryService:
 
     def _build_query_sql(self, q: CohortQuery, *, select_ids: bool = False) -> tuple[str, list[Any]]:
         ctes: list[str] = []
+        cte_params: list[Any] = []
         joins: list[str] = []
+        join_params: list[Any] = []
         wheres: list[str] = []
-        params: list[Any] = []
+        where_params: list[Any] = []
 
         if q.gender is not None:
             wheres.append("p.gender = ?")
-            params.append(q.gender)
+            where_params.append(q.gender)
         if q.race is not None:
             wheres.append("LOWER(p.race) = ?")
-            params.append(q.race)
+            where_params.append(q.race)
         if q.ethnicity is not None:
             wheres.append("LOWER(p.ethnicity) = ?")
-            params.append(q.ethnicity)
+            where_params.append(q.ethnicity)
         if q.state is not None:
             wheres.append("LOWER(p.state) = LOWER(?)")
-            params.append(q.state)
+            where_params.append(q.state)
 
         if q.condition_code is not None:
             joins.append(
                 "INNER JOIN (SELECT DISTINCT patient_id FROM conditions WHERE code = ?) c "
                 "ON c.patient_id = p.patient_id"
             )
-            params.append(q.condition_code)
+            join_params.append(q.condition_code)
 
         has_drug = q.drug_generic is not None or q.drug_code is not None
         if has_drug:
             drug_preds: list[str] = []
-            drug_params: list[Any] = []
             if q.drug_generic is not None:
                 drug_preds.append("generic_name = ?")
-                drug_params.append(q.drug_generic)
+                cte_params.append(q.drug_generic)
             if q.drug_code is not None:
                 drug_preds.append("code = ?")
-                drug_params.append(q.drug_code)
+                cte_params.append(q.drug_code)
             ctes.append(
                 f"first_drug AS ("
                 f"  SELECT patient_id, MIN(start_date) AS first_start_date "
@@ -332,18 +333,15 @@ class SafeQueryService:
                 f"  GROUP BY patient_id"
                 f")"
             )
-            cte_params = drug_params
             joins.append("INNER JOIN first_drug fd ON fd.patient_id = p.patient_id")
 
             age_sql = _AGE_EXPR.format(target="fd.first_start_date", birth="p.birth_date")
             if q.min_age_at_first_drug is not None:
                 wheres.append(f"{age_sql} >= ?")
-                params.append(q.min_age_at_first_drug)
+                where_params.append(q.min_age_at_first_drug)
             if q.max_age_at_first_drug is not None:
                 wheres.append(f"{age_sql} <= ?")
-                params.append(q.max_age_at_first_drug)
-        else:
-            cte_params = []
+                where_params.append(q.max_age_at_first_drug)
 
         if q.lab_code is not None:
             lab_preds = ["o.code = ?"]
@@ -361,14 +359,14 @@ class SafeQueryService:
                 f"EXISTS (SELECT 1 FROM observations o WHERE o.patient_id = p.patient_id "
                 f"AND {' AND '.join(lab_preds)})"
             )
-            params.extend(lab_params)
+            where_params.extend(lab_params)
 
         cte_block = f"WITH {', '.join(ctes)} " if ctes else ""
         join_block = " ".join(joins)
         where_block = f"WHERE {' AND '.join(wheres)}" if wheres else ""
         target = "DISTINCT p.patient_id" if select_ids else "COUNT(DISTINCT p.patient_id) AS cnt"
         sql = f"{cte_block}SELECT {target} FROM patients p {join_block} {where_block}"
-        return sql, cte_params + params
+        return sql, cte_params + join_params + where_params
 
     def _raw_count(self, q: CohortQuery) -> int:
         sql, params = self._build_query_sql(q, select_ids=False)
